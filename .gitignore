@@ -1,0 +1,11 @@
+# Python environment
+.venv/
+__pycache__
+
+# LaTeX compilation files
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.synctex.gz
+*.DS_Store

@@ -1,0 +1,143 @@
+import sys
+import pynusmv
+
+from pynusmv.fsm import BddFsm, State
+from pynusmv.prop import Spec
+from pynusmv.dd import BDD
+
+from helpers import *
+
+def symbolic_reachability(model: BddFsm):
+    """
+    Compute the region of all states reachable 
+    from the initial states of the FSM, keeping tracks of the frontiers
+    """
+
+    reachable_states = []
+    init = model.init.intersection(model.state_constraints)
+    visited = init
+    new = init
+
+    if not init.is_false():
+        reachable_states.append(init)
+    
+    while not new.is_false():
+        new = model.post(new).diff(visited)
+        visited = visited.union(new)
+        if not new.is_false():
+            reachable_states.append(new)
+    return reachable_states
+
+
+def infinite_true_execution(model: BddFsm, property: BDD):
+    """
+    Compute the region of all states from which there is 
+    an infinite execution where the Boolean property (varphi) 
+    holds in every state along the execution
+    """
+
+    previous_states = pynusmv.dd.BDD.true(model.bddEnc.DDmanager)
+    forever_true = property.intersection(model.state_constraints)
+    
+    while not previous_states.equal(forever_true):
+        previous_states = forever_true
+        forever_true = model.pre(forever_true).intersection(forever_true)
+    return forever_true
+
+
+def counterexample_prefix(fsm: BddFsm, reachable_states: list[BDD], bad_execution: BDD, frontier: int) -> tuple[list[dict], State]:
+    trigger_state = fsm.pick_one_state(bad_execution)
+    current_state = trigger_state
+    prefix = [current_state.get_str_values()]
+
+    for j in range(frontier - 1, -1, -1):
+        predecessors = fsm.pre(current_state).intersection(reachable_states[j])
+        previous_state = fsm.pick_one_state(predecessors)
+        input = fsm.pick_one_inputs(fsm.get_inputs_between_states(previous_state, current_state))
+
+        prefix.append(input.get_str_values())
+        prefix.append(previous_state.get_str_values())
+
+        current_state = previous_state
+
+    prefix.reverse()
+    return prefix, trigger_state
+    
+
+def counterexample_loop(fsm: BddFsm, trigger_state: State, bad_states: BDD, negated_g: BDD, always_negated_g: BDD) -> list[dict]:
+    loop = []
+    visited_states = [trigger_state]
+    current_state = trigger_state
+    constraints = bad_states
+
+    while True:
+        next_state = fsm.pick_one_state(fsm.post(current_state, constraints).intersection(always_negated_g))
+        input = fsm.pick_one_inputs(fsm.get_inputs_between_states(current_state, next_state).intersection(constraints))
+        
+        loop.append(input.get_str_values())
+        loop.append(next_state.get_str_values())
+
+        if any(next_state.equal(s) for s in visited_states):
+            return loop
+
+        visited_states.append(next_state)
+        current_state = next_state
+        constraints = negated_g
+
+def check_leadsto_spec(spec: Spec) -> tuple[bool, dict | None] | None:
+    """
+    Returns wheter the loaded SMV model satisfies or not
+    the leads-to formula `spec`, that is, whether all
+    executions of the model satisfies `spec` or not.
+    """
+
+    parsed = parse_formula(spec)
+    if parsed is None:
+        return None
+
+    fsm = pynusmv.glob.prop_database().master.bddFsm
+    f = spec_to_bdd(fsm, parsed[0])
+    negated_g = spec_to_bdd(fsm, parsed[1]).not_()
+
+    always_negated_g = infinite_true_execution(fsm, negated_g)
+    bad_states = fsm.weak_pre(always_negated_g).intersection(f).intersection(negated_g)
+
+    reachable_states = symbolic_reachability(fsm)
+
+    for index, frontier in enumerate(reachable_states):
+        bad_execution = frontier.intersection(bad_states)
+
+        if not bad_execution.is_false():
+            (prefix, trigger_state) = counterexample_prefix(fsm, reachable_states, bad_execution, index)
+            loop = counterexample_loop(fsm, trigger_state, bad_states, negated_g, always_negated_g)
+            return (False, tuple(prefix + loop))            
+        
+    return (True, None)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print("Usage:", sys.argv[0], "filename.smv")
+        sys.exit(1)
+
+    pynusmv.init.init_nusmv()
+    filename = sys.argv[1]
+    pynusmv.glob.load_from_file(filename)
+    pynusmv.glob.compute_model()
+    type_ltl = pynusmv.prop.propTypes["LTL"]
+    for index, prop in enumerate(pynusmv.glob.prop_database()):
+        spec = prop.expr
+        print(f"{index + 1}: {spec}")
+        if prop.type != type_ltl:
+            print("property is not LTLSPEC, skipping\n\n")
+            continue
+        res = check_leadsto_spec(spec)
+        if res == None:
+            print('Property is not a leads-to formula, skipping\n\n')
+        elif res[0] == True:
+            print("Property is respected\n\n")
+        elif res[0] == False:
+            print("Property is not respected\n")
+            print("Counterexample:", res[1], "\n\n")
+
+    pynusmv.init.deinit_nusmv()

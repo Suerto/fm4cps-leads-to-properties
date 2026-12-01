@@ -1,0 +1,82 @@
+\documentclass{article}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{listings}
+\usepackage{color}
+
+\definecolor{dkgreen}{rgb}{0,0.6,0}
+\definecolor{gray}{rgb}{0.5,0.5,0.5}
+\definecolor{mauve}{rgb}{0.58,0,0.82}
+
+\title{Formal Methods for Cyber-Physical Systems: Leads-To Properties}
+\author{Suar Alberto}
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\section*{Abstract}
+\textit{Leads-to properties} are a specific class of Linear Temporal Logic (LTL) specifications for transition systems, formally expressed as
+\[
+\square(f \rightarrow \Diamond g)
+\]
+where $f$ and $g$ are propositional Boolean combinations of atomic formulas without temporal operators. Informally, the formula requires that in every state of an execution ($\square$), whenever condition $f$ holds, condition $g$ must hold in the same state or in some subsequent state of that execution ($\Diamond$).
+
+In this report, I present a symbolic model-checking algorithm implemented in Python using the \texttt{pynusmv} library, which leverages Binary Decision Diagrams (BDDs) to represent and manipulate state regions. By combining symbolic forward reachability with backward pre-image refinement for infinite executions, my algorithm verifies whether a loaded SMV model satisfies a given leads-to specification \texttt{spec}. When the property holds, the algorithm returns \texttt{True}; when the property is falsified, it returns \texttt{False} together with a looping counterexample execution (lasso) demonstrating the violation.
+\newpage
+\section{Implementation}
+\subsection{Reachability Algorithm}
+
+\lstset{frame=tb,
+  language=Python,
+  aboveskip=3mm,
+  belowskip=3mm,
+  showstringspaces=false,
+  columns=flexible,
+  basicstyle={\small\ttfamily},
+  numbers=none,
+  numberstyle=\tiny\color{gray},
+  keywordstyle=\color{blue},
+  commentstyle=\color{dkgreen},
+  stringstyle=\color{mauve},
+  tabsize=3
+}
+\begin{lstlisting}
+    def symbolic_reachability(model: BddFsm) -> list[BDD]:
+    reachable_states = []
+    
+    init = model.init.intersection(model.state_constraints)
+    visited = init
+    new = init
+
+    if not init.is_false():
+        reachable_states.append(init)
+    
+    while not new.is_false():
+        new = model.post(new).diff(visited)
+        visited = visited.union(new)
+        if not new.is_false():
+            reachable_states.append(new)
+    return reachable_states
+\end{lstlisting}
+
+
+\subsection{Infinite True Trace Algorithm}
+\begin{lstlisting}
+def infinite_true_execution(model: BddFsm, property: BDD) -> BDD:
+    previous_states = pynusmv.dd.BDD.true(model.bddEnc.DDmanager)
+    EG_states = property.intersection(model.state_constraints)
+    while not previous_states.equal(EG_states):
+        previous_states = EG_states
+        EG_states = model.pre(EG_states).intersection(EG_states)
+    return EG_states
+\end{lstlisting}
+\subsection{Counterexample Algorithm}
+\section{Correctness}
+\subsection{Reachability Algorithm}
+\subsection{Infinite True Trace Algorithm}
+\subsection{Counterexample Algorithm}
+\section{Results and Considerations}
+\end{document}

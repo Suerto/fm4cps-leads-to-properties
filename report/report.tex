@@ -24,11 +24,9 @@
 \]
 where $f$ and $g$ are propositional Boolean combinations of atomic formulas without temporal operators. Informally, the formula requires that in every state of an execution ($\square$), whenever condition $f$ holds, condition $g$ must hold in the same state or in some subsequent state of that execution ($\Diamond$).
 
-In this report, I present a symbolic model-checking algorithm implemented in Python using the \texttt{pynusmv} library, which leverages Binary Decision Diagrams (BDDs) to represent and manipulate state regions. By combining symbolic forward reachability with backward pre-image refinement for infinite executions, my algorithm verifies whether a loaded SMV model satisfies a given leads-to specification \texttt{spec}. When the property holds, the algorithm returns \texttt{True}; when the property is falsified, it returns \texttt{False} together with a looping counterexample execution (lasso) demonstrating the violation.
+In this report, I present a symbolic model-checking algorithm, implemented in Python using the \texttt{pynusmv} library, which leverages Binary Decision Diagrams (BDDs) to represent and manipulate state regions. My algorithm verifies whether a loaded SMV model satisfies a given leads-to specification \texttt{spec}. When the property holds, the algorithm returns \texttt{(True, None)}; when the property is falsified, it returns \texttt{(False, trace)}, where \texttt{trace} is a looping counterexample execution demonstrating the violation.
 \newpage
 \section{Implementation}
-\subsection{Reachability Algorithm}
-
 \lstset{frame=tb,
   language=Python,
   aboveskip=3mm,
@@ -43,10 +41,12 @@ In this report, I present a symbolic model-checking algorithm implemented in Pyt
   stringstyle=\color{mauve},
   tabsize=3
 }
+\subsection{Reachability Algorithm}
+
 \begin{lstlisting}
-    def symbolic_reachability(model: BddFsm) -> list[BDD]:
+def symbolic_reachability(model: BddFsm) -> list[BDD]:
+
     reachable_states = []
-    
     init = model.init.intersection(model.state_constraints)
     visited = init
     new = init
@@ -62,18 +62,138 @@ In this report, I present a symbolic model-checking algorithm implemented in Pyt
     return reachable_states
 \end{lstlisting}
 
+The \texttt{symbolic\_reachability} function computes the set of all reachable states of the finite state machine \texttt{model} using breadth-first symbolic exploration, storing each reachability frontier separately. Preserving the individual frontiers, rather than only their union, is essential for counterexample generation: it allows the verification procedure to identify the earliest frontier containing a trigger state that initiates a violating execution, and subsequently walk backward layer by layer to reconstruct the shortest prefix trace.
+
+The exploration starts from the valid initial states $\texttt{init} = S_0 \cap S_{\text{inv}}$, where $S_{\text{inv}}$ (\texttt{model.state\_constraints}) restricts the BDD state space to configurations that satisfy both explicit model invariants (\texttt{INVAR}) and the domain encoding of finite-type variables. Because BDDs represent all state variables using Boolean bits, an enumerated or finite-range variable whose domain cardinality is not a power of two leaves unused bit combinations that do not correspond to any legal model state. For example, consider the state variable \texttt{mode} taking three values: \texttt{away}, \texttt{wait}, and \texttt{bridge} of the module defined in \texttt{railroad.smv}. Encoding \texttt{mode} requires two Boolean variables $\texttt{mode}_0$ and $\texttt{mode}_1$, assigning $00$ to \texttt{away}, $01$ to \texttt{wait}, and $10$ to \texttt{bridge}; the remaining assignment $11$ is invalid and is excluded by \texttt{model.state\_constraints}.
+
+From this initial set, the algorithm iteratively applies the forward image operator \texttt{model.post(new)} to obtain the successors reachable in one transition. At each iteration $k$, subtracting the accumulated set of already visited states (\texttt{.diff(visited)}) ensures that the frontiers are pairwise disjoint and that \texttt{reachable\_states[k]} contains exclusively the states whose shortest execution from an initial state requires exactly $k$ transitions. The loop terminates once no new states are discovered, at which point $\bigcup_{k} \texttt{reachable\_states}[k]$ equals the complete reachable state space of the model.
+
 
 \subsection{Infinite True Trace Algorithm}
 \begin{lstlisting}
 def infinite_true_execution(model: BddFsm, property: BDD) -> BDD:
+
     previous_states = pynusmv.dd.BDD.true(model.bddEnc.DDmanager)
-    EG_states = property.intersection(model.state_constraints)
-    while not previous_states.equal(EG_states):
-        previous_states = EG_states
-        EG_states = model.pre(EG_states).intersection(EG_states)
-    return EG_states
+    forever_true = property.intersection(model.state_constraints)
+    
+    while not previous_states.equal(forever_true):
+        previous_states = forever_true
+        forever_true = model.pre(forever_true).intersection(forever_true)
+    return forever_true
 \end{lstlisting}
+
+The \texttt{infinite\_true\_execution} function computes the region of all valid states from which there exists at least one infinite execution where a propositional Boolean property $\varphi$ holds in every state along the execution. In the context of leads-to verification, verifying $\square(f \rightarrow \Diamond g)$ is equivalent to checking the absence of a reachable counterexample satisfying its negation, $\Diamond(f \land \square \neg g)$; thus, instantiating $\varphi$ as $\neg g$ identifies all states capable of sustaining the infinite $\square \neg g$ suffix.
+
+The algorithm initializes \texttt{forever\_true} to the set of all invariant-valid states satisfying $\varphi$, namely $Z_0 = [\![\varphi]\!] \cap S_{\text{inv}}$, while \texttt{previous\_states} is initialized to the universal BDD $\top$ to ensure entry into the loop. At each iteration $n$, the backward image operator \texttt{model.pre(forever\_true)} computes the set of states that possess at least one outgoing transition leading into $Z_n$. Intersecting this pre-image with $Z_n$ produces
+\[
+Z_{n+1} = Z_n \cap \text{Pre}(Z_n),
+\]
+thereby pruning any state that satisfies $\varphi$ currently but cannot transition to another state capable of sustaining $\varphi$.
+
+Because every iteration computes $Z_{n+1} = Z_n \cap \text{Pre}(Z_n)$, the set of candidate states can only shrink or stay unchanged ($Z_0 \supseteq Z_1 \supseteq Z_2 \supseteq \dots$). Since the state space of the finite state machine is finite, this shrinking process cannot continue indefinitely and is guaranteed to stabilize in a finite number of steps. Once \texttt{previous\_states.equal(forever\_true)} holds, no remaining state in the set has only dead-end or $\neg \varphi$ successors: every state in the final region has at least one valid transition leading back into the same region while satisfying $\varphi$. Consequently, by repeatedly following these transitions, any state in the returned BDD can sustain an infinite execution along which $\varphi$ holds globally.
+
+\newpage
+\subsection{Verification Algorithm}
+\begin{lstlisting}
+def check_leadsto_spec(spec: Spec) -> tuple[bool, tuple[dict, ...] | None] | None:
+
+    parsed = parse_formula(spec)
+    if parsed is None:
+        return None
+
+    fsm = pynusmv.glob.prop_database().master.bddFsm
+    f = spec_to_bdd(fsm, parsed[0])
+    negated_g = spec_to_bdd(fsm, parsed[1]).not_()
+
+    always_negated_g = infinite_true_execution(fsm, negated_g)
+    bad_states = fsm.weak_pre(always_negated_g)
+        .intersection(f).intersection(negated_g)
+
+    reachable_states = symbolic_reachability(fsm)
+
+    for index, frontier in enumerate(reachable_states):
+        bad_execution = frontier.intersection(bad_states)
+
+        if not bad_execution.is_false():
+            (prefix, trigger_state) = counterexample_prefix(fsm, 
+                reachable_states, bad_execution, index)
+            loop = counterexample_loop(fsm, trigger_state, 
+                bad_states, negated_g, always_negated_g)
+            return (False, tuple(prefix + loop))            
+        
+    return (True, None)
+\end{lstlisting}
+
+The \texttt{check\_leadsto\_spec} function coordinates the verification procedure for an input LTL specification \texttt{spec}. First, \texttt{parse\_formula} checks whether \texttt{spec} matches the leads-to pattern $\square(f \rightarrow \Diamond g)$; if it does not, the function immediately returns \texttt{None}. Otherwise, it retrieves the master \texttt{BddFsm} and translates $f$ and $\neg g$ into their corresponding BDD representations.
+
+Next, the algorithm calls \texttt{infinite\_true\_execution(fsm, negated\_g)} to compute \texttt{always\_negated\_g}, the region of states from which an infinite $\neg g$-execution can be sustained. To identify where a violating execution can be triggered, it computes \texttt{bad\_states} by intersecting \texttt{fsm.weak\_pre(always\_negated\_g)} with both $f$ and $\neg g$. Using \texttt{weak\_pre} rather than \texttt{pre} is essential because \texttt{weak\_pre} preserves input variables (\texttt{IVAR}) alongside state variables (\texttt{VAR}): \texttt{bad\_states} represents the set of state-input pairs $\langle s, i \rangle$ in which $f$ triggers while $g$ is currently false, and from which taking input $i$ transitions into \texttt{always\_negated\_g} so that $g$ never holds thereafter.
+
+Finally, \texttt{check\_leadsto\_spec} computes the reachability frontiers via \texttt{symbolic\_reachability(fsm)} and scans them in increasing order of distance from the initial states. Because the frontiers are ordered by shortest path length, the first index $k$ for which \texttt{frontier.intersection(bad\_states)} is non-empty corresponds to the shortest reachable prefix leading to a violation. At that point, the algorithm reconstructs the prefix and looping suffix, returning \texttt{(False, tuple(prefix + loop))}. If every reachable frontier has an empty intersection with \texttt{bad\_states}, no reachable execution can violate the formula, and the function returns \texttt{(True, None)}.
+
+\newpage
 \subsection{Counterexample Algorithm}
+\begin{lstlisting}
+def counterexample_prefix(fsm: BddFsm, 
+                          reachable_states: list[BDD], 
+                          bad_execution: BDD, 
+                          frontier: int) -> tuple[list[dict], State]:
+
+    trigger_state = fsm.pick_one_state(bad_execution)
+    current_state = trigger_state
+    prefix = [current_state.get_str_values()]
+
+    for j in range(frontier - 1, -1, -1):
+        predecessors = fsm.pre(current_state)
+            .intersection(reachable_states[j])
+        previous_state = fsm.pick_one_state(predecessors)
+        input = fsm.pick_one_inputs(fsm
+            .get_inputs_between_states(previous_state, current_state))
+
+        prefix.append(input.get_str_values())
+        prefix.append(previous_state.get_str_values())
+
+        current_state = previous_state
+
+    prefix.reverse()
+    return prefix, trigger_state
+    
+
+def counterexample_loop(fsm: BddFsm, 
+                        trigger_state: State, 
+                        bad_states: BDD, 
+                        negated_g: BDD, 
+                        always_negated_g: BDD) -> list[dict]:
+                        
+    loop = []
+    visited_states = [trigger_state]
+    current_state = trigger_state
+    constraints = bad_states
+
+    while True:
+        next_state = fsm.pick_one_state(fsm
+            .post(current_state, constraints)
+            .intersection(always_negated_g))
+        input = fsm.pick_one_inputs(fsm
+            .get_inputs_between_states(current_state, next_state)
+            .intersection(constraints))
+        
+        loop.append(input.get_str_values())
+        loop.append(next_state.get_str_values())
+
+        if any(next_state.equal(s) for s in visited_states):
+            return loop
+
+        visited_states.append(next_state)
+        current_state = next_state
+        constraints = negated_g
+\end{lstlisting}
+
+When a violation is found at frontier $k$, the counterexample trace is constructed in two phases—a finite prefix from an initial state to a trigger state $s_k$, followed by a finite cycle inside \texttt{always\_negated\_g}—producing an alternating sequence of state and input dictionaries $(s_0, i_0, s_1, \dots, s_k, i_k, \dots, s_m)$ whose final state $s_m$ repeats an earlier state in the trace.
+
+The \texttt{counterexample\_prefix} function starts by picking a concrete violating state \texttt{trigger\_state} ($s_k$) from \texttt{bad\_execution}. It then iterates backward through the preceding frontiers $j = k - 1, \dots, 0$. At each step, intersecting \texttt{fsm.pre(current\_state)} with \texttt{reachable\_states[j]} isolates valid predecessors at distance $j$ from the initial states. After picking one predecessor \texttt{previous\_state} and a valid input connecting \texttt{previous\_state} to \texttt{current\_state}, both dictionaries are appended to \texttt{prefix}. Reversing \texttt{prefix} at the end of the loop yields the shortest forward path $[s_0, i_0, \dots, s_k]$ from an initial state to \texttt{trigger\_state}.
+
+The \texttt{counterexample\_loop} function extends this execution forward from \texttt{trigger\_state} until a state repeats. Because \texttt{prefix} already ends with $s_k$, \texttt{loop} begins directly with the first outgoing input $i_k$ and successor $s_{k+1}$. On the first iteration, \texttt{constraints} is set to \texttt{bad\_states} so that both the chosen transition $(s_k, i_k, s_{k+1})$ and input $i_k$ satisfy the trigger condition $f \land \neg g$ while landing inside \texttt{always\_negated\_g}. For every subsequent iteration, \texttt{constraints} switches to \texttt{negated\_g}, keeping the path inside \texttt{always\_negated\_g} while preserving $\neg g$. By tracking all concrete \texttt{State} objects encountered from \texttt{trigger\_state} onward in \texttt{visited\_states}, the loop terminates as soon as \texttt{next\_state} matches a previously visited state—a condition guaranteed to occur in finitely many steps since \texttt{always\_negated\_g} contains finitely many states.
+
 \section{Correctness}
 \subsection{Reachability Algorithm}
 \subsection{Infinite True Trace Algorithm}

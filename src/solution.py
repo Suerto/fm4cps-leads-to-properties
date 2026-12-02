@@ -63,6 +63,7 @@ def spec_to_bdd(model: BddFsm, spec: Spec) -> BDD:
     the formula, that is, a BDD that contains all the states of `model` that
     satisfy `spec`
     """
+
     bddspec = pynusmv.mc.eval_simple_expression(model, str(spec))
     return bddspec
 
@@ -72,6 +73,7 @@ def is_boolean_formula(spec: Spec) -> bool:
     Given a formula `spec`, checks if the formula is a boolean combination of base
     formulas with no temporal operators.
     """
+
     if spec.type in BASIC_TYPES:
         return True
     if spec.type == SPEC_TYPES["NOT"]:
@@ -94,6 +96,7 @@ def parse_formula(spec: Spec) -> tuple[Spec, Spec]:
     formula f and the second element is the formula g. If `spec` is not a leads-to
     formula, then the result is None.
     """
+
     # the root of a spec should be of type CONTEXT
     if spec.type != SPEC_TYPES["CONTEXT"]:
         return None
@@ -149,16 +152,25 @@ def infinite_true_execution(model: BddFsm, property: BDD) -> BDD:
     holds in every state along the execution
     """
 
-    previous_states = pynusmv.dd.BDD.true(model.bddEnc.DDmanager)
-    forever_true = property.intersection(model.state_constraints)
+    forever_true = model.state_constraints
     
-    while not previous_states.equal(forever_true):
-        previous_states = forever_true
-        forever_true = model.pre(forever_true).intersection(forever_true)
-    return forever_true
+    while True:
+        previous_states = model.pre(forever_true, property).intersection(forever_true)
+        if previous_states.equal(forever_true):
+            return forever_true
+        forever_true = previous_states
 
 
 def counterexample_prefix(fsm: BddFsm, reachable_states: list[BDD], bad_execution: BDD, frontier: int) -> tuple[list[dict], State]:
+    """
+    Reconstruct the shortest finite prefix trace from an initial state to a
+    violating trigger state in `bad_execution` at index `frontier`.
+
+    Returns a pair `(prefix, trigger_state)` where `prefix` is an alternating
+    list of state and input dictionaries `[s_0, i_0, ..., s_k]` and
+    `trigger_state` is the concrete `State` object corresponding to `s_k`.
+    """
+
     trigger_state = fsm.pick_one_state(bad_execution)
     current_state = trigger_state
     prefix = [current_state.get_str_values()]
@@ -178,6 +190,16 @@ def counterexample_prefix(fsm: BddFsm, reachable_states: list[BDD], bad_executio
     
 
 def counterexample_loop(fsm: BddFsm, trigger_state: State, bad_states: BDD, negated_g: BDD, always_negated_g: BDD) -> list[dict]:
+    """
+    Extend an execution forward from `trigger_state` inside `always_negated_g`
+    until a state repeats, forming the looping suffix of a counterexample.
+
+    Enforces `bad_states` on the first transition out of `trigger_state` and
+    `negated_g` thereafter, returning an alternating list of input and state
+    dictionaries `[i_k, s_{k+1}, ..., s_m]` where `s_m` matches a previously
+    visited state from `trigger_state` onward.
+    """
+    
     loop = []
     visited_states = [trigger_state]
     current_state = trigger_state
@@ -198,7 +220,7 @@ def counterexample_loop(fsm: BddFsm, trigger_state: State, bad_states: BDD, nega
         constraints = negated_g
 
 
-def check_leadsto_spec(spec: Spec) -> tuple[bool, dict | None] | None:
+def check_leadsto_spec(spec: Spec) -> tuple[bool, tuple[dict, ...] | None] | None:
     """
     Returns wheter the loaded SMV model satisfies or not
     the leads-to formula `spec`, that is, whether all
@@ -214,7 +236,9 @@ def check_leadsto_spec(spec: Spec) -> tuple[bool, dict | None] | None:
     negated_g = spec_to_bdd(fsm, parsed[1]).not_()
 
     always_negated_g = infinite_true_execution(fsm, negated_g)
-    bad_states = fsm.weak_pre(always_negated_g).intersection(f).intersection(negated_g)
+
+    bad_states_inputs = f.intersection(always_negated_g)
+    bad_states = fsm.pre(always_negated_g, bad_states_inputs)
 
     reachable_states = symbolic_reachability(fsm)
 
@@ -223,7 +247,7 @@ def check_leadsto_spec(spec: Spec) -> tuple[bool, dict | None] | None:
 
         if not bad_execution.is_false():
             (prefix, trigger_state) = counterexample_prefix(fsm, reachable_states, bad_execution, index)
-            loop = counterexample_loop(fsm, trigger_state, bad_states, negated_g, always_negated_g)
+            loop = counterexample_loop(fsm, trigger_state, bad_states_inputs, negated_g, always_negated_g)
             return (False, tuple(prefix + loop))            
         
     return (True, None)
@@ -246,7 +270,7 @@ if __name__ == "__main__":
             print("property is not LTLSPEC, skipping\n\n")
             continue
         res = check_leadsto_spec(spec)
-        if res == None:
+        if res is None:
             print('Property is not a leads-to formula, skipping\n\n')
         elif res[0] == True:
             print("Property is respected\n\n")

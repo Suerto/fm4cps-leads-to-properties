@@ -145,7 +145,7 @@ def symbolic_reachability(model: BddFsm) -> list[BDD]:
     return reachable_states
 
 
-def infinite_true_execution(model: BddFsm, property: BDD) -> BDD:
+def infinite_true_execution(model: BddFsm, varphi: BDD) -> BDD:
     """
     Compute the region of all states from which there is 
     an infinite execution where the Boolean property (varphi) 
@@ -155,7 +155,7 @@ def infinite_true_execution(model: BddFsm, property: BDD) -> BDD:
     forever_true = model.state_constraints
     
     while True:
-        previous_states = model.pre(forever_true, property).intersection(forever_true)
+        previous_states = model.pre(forever_true, varphi).intersection(forever_true)
         if previous_states.equal(forever_true):
             return forever_true
         forever_true = previous_states
@@ -178,9 +178,9 @@ def counterexample_prefix(fsm: BddFsm, reachable_states: list[BDD], bad_executio
     for j in range(frontier - 1, -1, -1):
         predecessors = fsm.pre(current_state).intersection(reachable_states[j])
         previous_state = fsm.pick_one_state(predecessors)
-        input = fsm.pick_one_inputs(fsm.get_inputs_between_states(previous_state, current_state))
+        picked_input = fsm.pick_one_inputs(fsm.get_inputs_between_states(previous_state, current_state))
 
-        prefix.append(input.get_str_values())
+        prefix.append(picked_input.get_str_values())
         prefix.append(previous_state.get_str_values())
 
         current_state = previous_state
@@ -208,11 +208,11 @@ def counterexample_loop(fsm: BddFsm, trigger_state: State, trigger_transitions: 
 
     while True:
         next_state = fsm.pick_one_state(fsm.post(current_state, constraints).intersection(always_negated_g))
-        input = fsm.pick_one_inputs(
+        picked_input = fsm.pick_one_inputs(
             fsm.get_inputs_between_states(current_state, next_state)
                .intersection(constraints.intersection(current_state)))
         
-        loop.append(input.get_str_values())
+        loop.append(picked_input.get_str_values())
         loop.append(next_state.get_str_values())
 
         if any(next_state.equal(s) for s in visited_states):
@@ -225,7 +225,7 @@ def counterexample_loop(fsm: BddFsm, trigger_state: State, trigger_transitions: 
 
 def check_leadsto_spec(spec: Spec) -> tuple[bool, tuple[dict, ...] | None] | None:
     """
-    Returns wheter the loaded SMV model satisfies or not
+    Returns whether the loaded SMV model satisfies or not
     the leads-to formula `spec`, that is, whether all
     executions of the model satisfies `spec` or not.
     """
@@ -260,25 +260,25 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         print("Usage:", sys.argv[0], "filename.smv")
         sys.exit(1)
-
+    
     pynusmv.init.init_nusmv()
     filename = sys.argv[1]
     pynusmv.glob.load_from_file(filename)
     pynusmv.glob.compute_model()
-    type_ltl = pynusmv.prop.propTypes["LTL"]
-    for index, prop in enumerate(pynusmv.glob.prop_database()):
+    type_ltl = pynusmv.prop.propTypes['LTL']
+    for prop in pynusmv.glob.prop_database():
         spec = prop.expr
-        print(f"{index + 1}: {spec}")
+        print(spec)
         if prop.type != type_ltl:
-            print("property is not LTLSPEC, skipping\n\n")
+            print("property is not LTLSPEC, skipping")
             continue
         res = check_leadsto_spec(spec)
-        if res is None:
-            print('Property is not a leads-to formula, skipping\n\n')
+        if res == None:
+            print('Property is not a leads-to formula, skipping')
         elif res[0] == True:
-            print("Property is respected\n\n")
+            print("Property is respected")
         elif res[0] == False:
-            print("Property is not respected\n")
-            print("Counterexample:", res[1], "\n\n")
-
+            print("Property is not respected")
+            print("Counterexample:", res[1])
+    
     pynusmv.init.deinit_nusmv()

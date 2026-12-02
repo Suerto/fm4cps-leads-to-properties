@@ -1,1 +1,8 @@
-*.tex linguist-detectable
+*.tex linguist-vendored
+*.cls linguist-vendored
+*.sty linguist-vendored
+*.bib linguist-vendored
+*.aux linguist-generated
+*.log linguist-generated
+*.out linguist-generated
+*.toc linguist-generated

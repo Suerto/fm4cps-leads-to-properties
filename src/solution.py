@@ -189,13 +189,14 @@ def counterexample_prefix(fsm: BddFsm, reachable_states: list[BDD], bad_executio
     return prefix, trigger_state
     
 
-def counterexample_loop(fsm: BddFsm, trigger_state: State, bad_states: BDD, negated_g: BDD, always_negated_g: BDD) -> list[dict]:
+def counterexample_loop(fsm: BddFsm, trigger_state: State, trigger_transitions: BDD, negated_g: BDD, always_negated_g: BDD) -> list[dict]:
     """
     Extend an execution forward from `trigger_state` inside `always_negated_g`
     until a state repeats, forming the looping suffix of a counterexample.
 
-    Enforces `bad_states` on the first transition out of `trigger_state` and
-    `negated_g` thereafter, returning an alternating list of input and state
+    Enforces `trigger_transitions` (f and not g, over states and inputs) on the
+    first transition out of `trigger_state` and `negated_g` thereafter, returning
+    an alternating list of input and state
     dictionaries `[i_k, s_{k+1}, ..., s_m]` where `s_m` matches a previously
     visited state from `trigger_state` onward.
     """
@@ -203,11 +204,13 @@ def counterexample_loop(fsm: BddFsm, trigger_state: State, bad_states: BDD, nega
     loop = []
     visited_states = [trigger_state]
     current_state = trigger_state
-    constraints = bad_states
+    constraints = trigger_transitions
 
     while True:
         next_state = fsm.pick_one_state(fsm.post(current_state, constraints).intersection(always_negated_g))
-        input = fsm.pick_one_inputs(fsm.get_inputs_between_states(current_state, next_state).intersection(constraints))
+        input = fsm.pick_one_inputs(
+            fsm.get_inputs_between_states(current_state, next_state)
+               .intersection(constraints.intersection(current_state)))
         
         loop.append(input.get_str_values())
         loop.append(next_state.get_str_values())
@@ -237,8 +240,8 @@ def check_leadsto_spec(spec: Spec) -> tuple[bool, tuple[dict, ...] | None] | Non
 
     always_negated_g = infinite_true_execution(fsm, negated_g)
 
-    bad_states_inputs = f.intersection(always_negated_g)
-    bad_states = fsm.pre(always_negated_g, bad_states_inputs)
+    trigger_transitions = f.intersection(negated_g)
+    bad_states = fsm.pre(always_negated_g, trigger_transitions)
 
     reachable_states = symbolic_reachability(fsm)
 
@@ -247,7 +250,7 @@ def check_leadsto_spec(spec: Spec) -> tuple[bool, tuple[dict, ...] | None] | Non
 
         if not bad_execution.is_false():
             (prefix, trigger_state) = counterexample_prefix(fsm, reachable_states, bad_execution, index)
-            loop = counterexample_loop(fsm, trigger_state, bad_states_inputs, negated_g, always_negated_g)
+            loop = counterexample_loop(fsm, trigger_state, trigger_transitions, negated_g, always_negated_g)
             return (False, tuple(prefix + loop))            
         
     return (True, None)

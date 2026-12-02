@@ -48,17 +48,6 @@ The script loads the model, goes through every property in it, and for each one 
 whether it is respected, violated (with a counterexample), or skipped because it is not
 an LTL property or not a leads-to property.
 
-Example, on `tests/models/ivar_tautology.smv`:
-
-```
-1:  G (i ->  F i)
-Property is respected
-
-2:  G (TRUE ->  F i)
-Property is not respected
-
-Counterexample: ({'s': 'FALSE'}, {'i': 'FALSE'}, {'s': 'FALSE'})
-```
 
 ### Using it from Python
 
@@ -128,32 +117,6 @@ The full correctness argument is in [`report/`](report/).
 * Only the `pynusmv` modules `init`, `glob`, `fsm`, `prop`, `dd` are used by the solution
   (plus the helper functions provided with the assignment); the built-in `reachable_states`
   is deliberately not used.
-
-## Testing
-
-The test suite cross-checks the solution against NuSMV's own LTL model checker and validates
-every counterexample independently (initial state, real transitions with the stated inputs,
-loop, and that the lasso really violates the property).
-
-```bash
-cd tests
-python run_all.py --solution ../solution.py                  # hand-written + random models
-python run_all.py --solution ../solution.py --models models path/to/assignment/smv
-python check_solution.py ../solution.py models/switch_extra.smv   # a single model
-```
-
-| File | Purpose |
-|---|---|
-| `tests/check_solution.py` | Checks one solution on one model against NuSMV |
-| `tests/gen_random_models.py` | Deterministic random models (with / without `IVAR`) and random leads-to specs |
-| `tests/run_all.py` | Runs everything and prints a summary |
-| `tests/models/ivar_tautology.smv` | Smallest model where `g` depends on an input (`G (i -> F i)` must hold) |
-| `tests/models/switch_extra.smv` | `switch.smv` plus specs whose `g` mentions the input `press` |
-| `tests/models/domain_*.smv` | Variable domains that are not a power of two (illegal bit encodings) |
-| `tests/models/counter_input_long_cex.smv` | Long counterexample loop |
-
-The testing tools use `pynusmv.mc` as a reference oracle. This is fine for tests but is **not**
-used by the solution itself.
 
 ## Author
 
